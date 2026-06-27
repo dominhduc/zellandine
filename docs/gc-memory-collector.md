@@ -40,10 +40,12 @@ Each memory entry receives one of four liveness states:
 
 1. Pinned entry → `LIVE`
 2. User entry → `LIVE`
-3. Hard root overlap (Jaccard word-set similarity ≥ 0.35) → `LIVE`
-4. Soft root overlap → `WEAK_LIVE`
-5. Near-duplicate of a longer entry → `DUPLICATE`
+3. Hard root overlap (Jaccard word-set similarity ≥ 0.3) → `LIVE`
+4. Soft root overlap (Jaccard ≥ 0.2) → `WEAK_LIVE`
+5. Near-duplicate of a longer entry (Jaccard ≥ 0.5) → `DUPLICATE`
 6. Otherwise → `UNKNOWN`
+
+(Thresholds are defined in `src/zellandine/mark.py`.)
 
 ---
 

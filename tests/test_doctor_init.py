@@ -1,8 +1,7 @@
 """Tests for Phase 11 — doctor and init CLI commands."""
 from __future__ import annotations
 
-
-
+from pathlib import Path
 
 class TestDoctorCommand:
     def _run_doctor(self, tmp_path, monkeypatch, hermes_home=None):
@@ -88,6 +87,39 @@ class TestInitCommand:
         exit_code, hermes_home, _ = self._run_init(tmp_path, monkeypatch)
         assert exit_code == 0
         assert (hermes_home / "zellandine").is_dir()
+
+    def test_init_writes_complete_config(self, tmp_path, monkeypatch):
+        """The generated config must be complete — not a minimal stub.
+
+        Regression guard: a fragile relative-path lookup once silently fell
+        back to a 3-key stub. Parse the result and assert real defaults.
+        """
+        from zellandine.config import load_config
+
+        exit_code, hermes_home, _ = self._run_init(tmp_path, monkeypatch)
+        assert exit_code == 0
+        config_path = hermes_home / "zellandine" / "config.yaml"
+        cfg = load_config(config_path)
+        assert cfg.min_confidence == 0.7
+        assert cfg.auto_apply_threshold == 0.9
+        assert cfg.apply_mode == "manual"
+        assert isinstance(cfg.llm, dict) and cfg.llm.get("provider") == "offline"
+        assert isinstance(cfg.forgetting, dict) and cfg.forgetting.get("enabled") is True
+
+    def test_generated_config_matches_example_file(self, tmp_path, monkeypatch):
+        """Init's inline template must stay in sync with config.example.yaml."""
+        from zellandine.config import load_config
+        from zellandine.cli import _DEFAULT_CONFIG_TEMPLATE
+
+        example_path = Path(__file__).parent.parent / "config.example.yaml"
+        assert example_path.exists(), "config.example.yaml missing from repo root"
+
+        template_file = tmp_path / "template.yaml"
+        template_file.write_text(_DEFAULT_CONFIG_TEMPLATE, encoding="utf-8")
+
+        from_template = load_config(template_file)
+        from_example = load_config(example_path)
+        assert from_template == from_example
 
     def test_init_does_not_overwrite_existing_config(self, tmp_path, monkeypatch):
         from zellandine import hermes_api

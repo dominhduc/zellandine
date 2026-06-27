@@ -154,8 +154,8 @@ Stage 3 is deterministic by default. It does not require an LLM and does not aut
 **Liveness marking (6 rules, in order):**
 1. Pinned entry → `LIVE`
 2. User entry → `LIVE`
-3. Hard root overlap (Jaccard ≥ 0.35) → `LIVE`
-4. Soft root overlap → `WEAK_LIVE`
+3. Hard root overlap (Jaccard ≥ 0.3) → `LIVE`
+4. Soft root overlap (Jaccard ≥ 0.2) → `WEAK_LIVE`
 5. Near-duplicate of a longer entry (Jaccard ≥ 0.5) → `DUPLICATE`
 6. Otherwise → `UNKNOWN`
 
@@ -242,7 +242,7 @@ Before any apply:
 
 - Never propose changes to `SOUL.md` (persona) without explicit `--allow-soul` flag
 - Never propose skill deletions — only patches and creates
-- Memory removals require confidence ≥ 0.8
+- Memory removals require confidence ≥ 0.85 **and** provenance; archival replaces (`[ARCHIVED]` prefix) require confidence ≥ 0.75
 - Maximum 5 proposals per cycle (prevents runaway mutations)
 - Proposals that reference sessions older than 7 days are downgraded to "suggestion" (no apply)
 
@@ -259,13 +259,19 @@ zellandine/
 ├── src/
 │   └── zellandine/
 │       ├── __init__.py
-│       ├── cli.py           # `zellandine run|review|apply|revert|status|install-cron|digest`
+│       ├── cli.py           # `zellandine run|review|apply|revert|status|install-cron|digest|doctor|init`
 │       ├── collect.py       # Stage 1: session + cron data gathering
-│       ├── consolidate.py   # Stage 2: episode → proposal extraction
-│       ├── prune.py         # Stage 3: scoring + decay + dedup (importance scoring lives here)
+│       ├── consolidate.py   # Stage 2: episode → proposal extraction + validation/guards
+│       ├── memory_gc.py     # Stage 3: GC mark/sweep/compact collector (orchestrator)
+│       ├── roots.py         # Stage 3: root discovery (user/pinned/skills/episodes)
+│       ├── mark.py          # Stage 3: liveness marking (LIVE/WEAK_LIVE/DUPLICATE/UNKNOWN)
+│       ├── liveness.py      # Stage 3: Generation/Liveness enums + header primitives
+│       ├── index.py         # Stage 3: metadata sidecar (generations/tombstones/dirty cards)
+│       ├── prune.py         # Legacy importance-scoring utilities (not wired into the cycle)
 │       ├── synthesize.py    # Stage 4: REM pattern detection
-│       ├── report.py        # Stage 5: report + Telegram digest
-│       ├── artifact.py      # Artifact read/write/validate
+│       ├── report.py        # Stage 5: report + Telegram digest (incl. GC metrics)
+│       ├── artifact.py      # Artifact read/write/validate + safe-point hashes
+│       ├── apply.py         # Apply/revert with safe-point drift detection
 │       ├── hermes_api.py    # Thin wrapper: calls memory(), skill_manage(), session_search()
 │       ├── providers.py     # LLM provider abstraction (offline-marker, openai-compatible)
 │       └── state.py         # Dream state persistence (timestamps, counters)
@@ -292,16 +298,30 @@ min_confidence: 0.7             # Minimum to stage a proposal
 auto_apply_threshold: 0.9       # Minimum for auto-apply (if mode=auto)
 session_lookback: 14            # Sessions to scan
 deliver: "telegram"             # "telegram" | "local" | "none"
+time_budget_s: 300              # skip REM synthesis if consolidation ran long
 obsidian_vault: "~/Documents/ObsidianVault"
 obsidian_enabled: true
 allow_soul_changes: false
+
+# LLM provider for the consolidate/synthesize stages. "offline" = $0 marker scan.
+llm:
+  provider: "offline"           # offline | openrouter | zai | zai-coding | glm | groq | openai-compatible
+  base_url: ""
+  api_key_env: ""               # e.g. OPENROUTER_API_KEY / GLM_API_KEY
+  model: ""
+  temperature: 0.3
+  max_tokens: 4096
+  timeout: 45
+
 forgetting:
   enabled: true
   half_life_days: 180           # Recency decay
   archive_threshold: 0.1        # Score below this → archive proposal
-  min_age_days: 90              # Don't prune entries younger than this
+  min_age_days: 90
 model: null                     # null = use current Hermes model
 ```
+
+> The canonical, commented config lives in [`config.example.yaml`](../config.example.yaml); `zellandine init` writes an equivalent file.
 
 ## 8. Unique Value Proposition (vs existing repos)
 
@@ -378,9 +398,8 @@ zellandine install-cron --schedule "0 2 * * *"
 - [ ] Safety: dry-run mode, backup snapshots, revert
 
 ### Phase 2 — Intelligence (Week 3-4)
-- [ ] Stage 3: `prune.py` — importance scoring + forgetting curves
+- [ ] Stage 3: GC mark/sweep/compact collector (`memory_gc.py` + `roots.py`/`mark.py`/`index.py`)
 - [ ] Stage 4: `synthesize.py` — REM pattern detection
-- [ ] `scoring.py` — full scoring engine
 - [ ] Auto-apply mode (high-confidence threshold gating)
 - [ ] Obsidian journal integration
 
