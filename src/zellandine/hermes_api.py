@@ -330,7 +330,9 @@ def _memory_store():
     return store
 
 
-def apply_memory(action: str, target: str, content: str, old_text: str | None = None) -> dict[str, Any]:
+def apply_memory(
+    action: str, target: str, content: str, old_text: str | None = None
+) -> dict[str, Any]:
     """Apply a memory mutation through the native MemoryStore.
 
     target: "memory" | "user"; action: "add" | "replace" | "remove".
@@ -366,7 +368,9 @@ def apply_skill_patch(
         return {"raw": result}
 
 
-def create_cron_job(*, name: str, schedule: str, script: str, deliver: str = "telegram") -> dict[str, Any]:
+def create_cron_job(
+    *, name: str, schedule: str, script: str, deliver: str = "telegram"
+) -> dict[str, Any]:
     """Register a script-only (no LLM) nightly cron job in Hermes."""
     if not ensure_hermes_path():
         raise RuntimeError("hermes-agent not available — cannot create cron job")

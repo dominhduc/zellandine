@@ -32,7 +32,7 @@ Five stages, inspired by the neuroscience of sleep:
 |-------|------|-------------|----------|
 | 1 | **Collect** (Sleep Onset) | Scan recent sessions + cron outputs → classified `Episode`s | none |
 | 2 | **Consolidate** (NREM) | Extract structured `Proposal`s for memory/user/skill changes | LLM |
-| 3 | **Prune** (Synaptic Downscaling) | Score entries, flag near-duplicates (Jaccard), suggest merges | none |
+| 3 | **GC Collect** (Synaptic Downscaling) | GC-style mark/sweep/compact collector: marks live memory from roots, archives stale entries, compacts duplicates, records liveness metrics | none |
 | 4 | **Synthesize** (REM) | Cross-session pattern detection → novel `Insight`s | LLM |
 | 5 | **Report** (Wake) | Dream journal artifact + Telegram/local digest | none |
 
@@ -72,6 +72,8 @@ zellandine <command> [flags]
 | `status` | Show last-dream time and lifetime cycle/proposal/apply counts | — |
 | `install-cron` | Register the nightly `no_agent` dream cron job in Hermes | `--schedule "0 2 * * *"` |
 | `digest <id>` | Re-render the Telegram-style digest for an artifact | `--weekly` |
+| `doctor` | Diagnose setup: check home, config, index, memory, provider | — |
+| `init` | Initialize `~/.hermes/zellandine/` with config and index | `--force`, `--dry-run` |
 
 ### Typical flow
 
@@ -98,7 +100,7 @@ Every proposed change is staged in a reviewable artifact directory:
   backup/           — pre-apply snapshots of memory/skills
 ```
 
-Guard rails: max 5 proposals per cycle, no `SOUL.md` changes (`allow_soul_changes: false`), no skill deletes, memory removals require high confidence. Nothing mutates live state without `apply`. Full revert from `backup/`.
+Guard rails: max 5 proposals per cycle, no `SOUL.md` changes (`allow_soul_changes: false`), no skill deletes, memory removals require confidence ≥ 0.85 and provenance, archival replaces require confidence ≥ 0.75. Nothing mutates live state without `apply`. Full revert from `backup/`.
 
 ## What Makes It Different
 

@@ -29,14 +29,14 @@ Hermes has all the **primitives** — `memory()`, `skill_manage()`, `session_sea
 │                   (cron: nightly, configurable)                  │
 │                                                                 │
 │  ┌──────────┐    ┌──────────────┐    ┌──────────┐    ┌───────┐ │
-│  │ COLLECT  │───▶│ CONSOLIDATE  │───▶│  PRUNE   │───▶│SYNTH  │ │
+│  │ COLLECT  │───▶│ CONSOLIDATE  │───▶│  GC      │───▶│SYNTH  │ │
 │  │ (NREM-1) │    │  (NREM-2)    │    │(downscal)│    │ (REM) │ │
 │  └──────────┘    └──────────────┘    └──────────┘    └───────┘ │
 │       │                 │                 │              │      │
 │       ▼                 ▼                 ▼              ▼      │
-│  session_search    memory()          memory()       skill_     │
-│  cron outputs      skill_manage()    remove()       manage()   │
-│  error logs        (patch)                          (patch)    │
+│  session_search    memory()          mark/sweep     skill_     │
+│  cron outputs      skill_manage()    /compact       manage()   │
+│  error logs        (patch)           proposals      (patch)    │
 │                                                                 │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │                    STAGE → REVIEW → APPLY                 │   │
@@ -139,28 +139,56 @@ The model outputs proposals in structured JSON:
 | `user` | add, replace, remove | `memory(target="user", action=...)` |
 | `skill` | patch, edit, create | `skill_manage(action=...)` |
 
-### Stage 3 — PRUNE (Synaptic Downscaling)
+### Stage 3 — GC COLLECT (Synaptic Downscaling)
 
-**Goal:** Reduce noise. Forget what's stale. Merge what's duplicated.
+**Goal:** Reduce noise deterministically. Identify stale and duplicate entries without an LLM. Emit quality metrics.
 
-**Process:**
-- Scan all memory entries for:
-  - **Duplicates** — same fact in different wording → merge
-  - **Stale** — references to abandoned projects, dead tools, expired configs → flag for removal
-  - **Contradictions** — new fact supersedes old → propose replacement
-- Score each entry using:
+Stage 3 is deterministic by default. It does not require an LLM and does not auto-delete live memory. It builds a metadata index, discovers roots, marks liveness, proposes manual-review archives/removals for stale or duplicate entries, and emits quality metrics in the artifact manifest.
 
-```python
-importance = (base_weight × recency_factor × reference_boost) / 8.0
+**Root discovery:**
+- User profile entries → hard roots (always live)
+- Pinned memory entries (`[pinned]` prefix) → hard roots
+- Skill names from `skill_context_block()` → soft roots
+- Recent episode texts → soft roots
 
-# base_weight: 1.0 default, 2.0 if marked critical (⚠️), 0.5 if soft preference
-# recency_factor: max(0.1, 1.0 - days_since_last_referenced / 180)
-# reference_boost: log2(correction_count + 1)
-```
+**Liveness marking (6 rules, in order):**
+1. Pinned entry → `LIVE`
+2. User entry → `LIVE`
+3. Hard root overlap (Jaccard ≥ 0.35) → `LIVE`
+4. Soft root overlap → `WEAK_LIVE`
+5. Near-duplicate of a longer entry (Jaccard ≥ 0.5) → `DUPLICATE`
+6. Otherwise → `UNKNOWN`
 
-- Entries scoring below 0.1 after 90 days → proposal to archive (not delete)
+**Generational metadata (metadata index, not memory):**
+- `EPHEMERAL` → new entries never seen before
+- `YOUNG` → seen 1–2 times
+- `SURVIVOR` → seen 3+ times or referenced 2+ times
+- `TENURED` → seen 5+ times
+- `PINNED` → explicitly pinned, never auto-removed
 
-**Output:** Added to `proposals.jsonl` as removal/replace proposals.
+**Collection actions (all require manual review):**
+- `gc-compact-NNN` — replace shorter duplicate with longer canonical entry (safer than remove)
+- `gc-dup-NNN` — remove near-duplicate entries not covered by compaction
+- Confidence always < `auto_apply_threshold` (0.9) — GC proposals never auto-apply
+
+**Safety guarantees:**
+- `LIVE` entries never receive proposals
+- `UNKNOWN` entries never receive proposals
+- User entries never receive removal proposals
+- Pinned entries never receive proposals
+- `run` never mutates live state
+
+**Quality metrics** (written to `manifest.json` and `report.md`):
+- `total_entries`, `live_entries`, `weak_live_entries`, `duplicate_entries`, `unknown_entries`
+- `young_entries`, `tenured_entries`, `pinned_entries`
+- `tombstone_count`, `dirty_card_count`, `proposals_created`
+
+**Additional primitives:**
+- **Tombstones** — removed entries are tombstoned to prevent resurrection on future cycles
+- **Write barriers / dirty cards** — successful mutations are recorded for collection pressure analysis
+- **Safe-points** — snapshot hashes in the manifest prevent stale proposals from applying after memory has changed
+
+**Output:** Added to `proposals.jsonl` as compaction/removal proposals with `liveness=DUPLICATE` annotation.
 
 ### Stage 4 — SYNTHESIZE (REM / Associative Memory)
 
@@ -260,7 +288,7 @@ schedule: "0 2 * * *"          # Nightly at 02:00 local
 depth: "full"                   # "light" (collect+consolidate only) | "full" (all 5 stages)
 apply_mode: "manual"            # "manual" | "auto-high-confidence" | "dry-run"
 max_proposals: 5
-min_confidence: 0.8             # Minimum to stage a proposal
+min_confidence: 0.7             # Minimum to stage a proposal
 auto_apply_threshold: 0.9       # Minimum for auto-apply (if mode=auto)
 session_lookback: 14            # Sessions to scan
 deliver: "telegram"             # "telegram" | "local" | "none"

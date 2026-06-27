@@ -56,12 +56,16 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         help="Artifact ID to review (omit for latest)",
     )
-    review_parser.add_argument("--latest", action="store_true", help="Open the most recent artifact")
+    review_parser.add_argument(
+        "--latest", action="store_true", help="Open the most recent artifact"
+    )
 
     # apply
     apply_parser = subparsers.add_parser("apply", help="Apply approved proposals")
     apply_parser.add_argument("artifact_id", help="Artifact to apply")
-    apply_parser.add_argument("--auto", action="store_true", help="Auto-approve high-confidence proposals")
+    apply_parser.add_argument(
+        "--auto", action="store_true", help="Auto-approve high-confidence proposals"
+    )
     apply_parser.add_argument("--dry-run", action="store_true", help="Preview without writing")
     apply_parser.add_argument(
         "--priority",
@@ -95,6 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     digest_parser.add_argument("artifact_id", help="Artifact to digest")
     digest_parser.add_argument("--weekly", action="store_true", help="Include weekly rollup")
 
+    # doctor
+    subparsers.add_parser("doctor", help="Check Zellandine setup and dependencies")
+
+    # init
+    init_parser = subparsers.add_parser("init", help="Initialize Zellandine configuration")
+    init_parser.add_argument("--force", action="store_true",
+                             help="Overwrite existing config file")
+    init_parser.add_argument("--dry-run", action="store_true",
+                             help="Show what would be created without writing anything")
+
     args = parser.parse_args(argv)
 
     if args.command is None:
@@ -109,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         "status": _cmd_status,
         "install-cron": _cmd_install_cron,
         "digest": _cmd_digest,
+        "doctor": _cmd_doctor,
+        "init": _cmd_init,
     }
     handler = handlers.get(args.command)
     if handler is None:
@@ -175,7 +191,10 @@ def _cmd_review(args) -> int:
     else:
         print(f"[zellandine] artifact at {path} has no report.md")
     print(f"\n[zellandine] proposals: {path / 'proposals.jsonl'}")
-    print("[zellandine] to apply: zellandine apply", path.name, "--auto  (or mark 'approved' in proposals.jsonl)")
+    print(
+        f"[zellandine] to apply: zellandine apply {path.name} --auto"
+        "  (or mark 'approved' in proposals.jsonl)"
+    )
     return 0
 
 
@@ -244,7 +263,8 @@ def _cmd_install_cron(args) -> int:
             deliver="telegram",
         )
         print(f"[zellandine] cron job registered: {job.get('id', job)}")
-        print(f"   schedule: {args.schedule}  script: {script_rel}  (no_agent, delivers to telegram)")
+        print(f"   schedule: {args.schedule}  script: {script_rel}"
+              "  (no_agent, delivers to telegram)")
     except Exception as exc:
         print(f"[zellandine] could not register cron job automatically: {exc}", file=sys.stderr)
         print(f"   The cycle script is installed at ~/.hermes/scripts/{script_rel}")
@@ -272,6 +292,148 @@ def _cmd_digest(args) -> int:
         episode_count=manifest.episode_count,
         proposals=proposals,
     ))
+    return 0
+
+
+def _cmd_doctor(args) -> int:
+    """Diagnose Zellandine configuration and runtime requirements."""
+    from . import hermes_api
+    from .config import load_config
+    from .index import default_index_path
+    from .state import state_path
+
+    has_fail = False
+
+    def _check(status: str, key: str, detail: str = "") -> None:
+        nonlocal has_fail
+        line = f"{status} {key}"
+        if detail:
+            line += f" {detail}"
+        print(line)
+        if status == "FAIL":
+            has_fail = True
+
+    # Hermes home
+    try:
+        home = Path(hermes_api.hermes_home())
+        if home.exists():
+            _check("OK", "hermes_home", str(home))
+        else:
+            _check("FAIL", "hermes_home", f"path does not exist: {home}")
+    except Exception as exc:
+        _check("FAIL", "hermes_home", str(exc))
+
+    # Config
+    try:
+        cfg_path = home / "zellandine" / "config.yaml"
+        if cfg_path.exists():
+            _check("OK", "config_path", str(cfg_path))
+        else:
+            _check("WARN", "config_missing", "using defaults (no config.yaml found)")
+    except Exception as exc:
+        _check("WARN", "config_path", str(exc))
+
+    # Artifact root writable
+    try:
+        artifact_root = getattr(args, "artifact_root", None) or (home / "zellandine" / "artifacts")
+        artifact_root = Path(artifact_root)
+        if artifact_root.exists():
+            test_file = artifact_root / ".write_test"
+            test_file.touch()
+            test_file.unlink()
+            _check("OK", "artifact_root", str(artifact_root))
+        else:
+            _check(
+                "WARN", "artifact_root",
+                f"does not exist yet (will be created on first run): {artifact_root}",
+            )
+    except Exception as exc:
+        _check("FAIL", "artifact_root", str(exc))
+
+    # State path
+    try:
+        sp = state_path()
+        sp_parent = sp.parent
+        sp_parent.mkdir(parents=True, exist_ok=True)
+        _check("OK", "state_path", str(sp))
+    except Exception as exc:
+        _check("FAIL", "state_path", str(exc))
+
+    # Index path
+    try:
+        ip = default_index_path()
+        _check("OK", "index_path", str(ip))
+    except Exception as exc:
+        _check("WARN", "index_path", str(exc))
+
+    # Memory readable
+    try:
+        hermes_api.read_memory()
+        _check("OK", "memory_read", "Hermes memory accessible")
+    except Exception as exc:
+        _check("FAIL", "memory_read", str(exc))
+
+    # Provider
+    try:
+        cfg = load_config()
+        provider_name = (
+            cfg.llm.get("provider", "offline") if isinstance(cfg.llm, dict) else "offline"
+        )
+        _check("OK", "provider", provider_name)
+    except Exception as exc:
+        _check("WARN", "provider", f"config load failed: {exc}")
+
+    return 1 if has_fail else 0
+
+
+def _cmd_init(args) -> int:
+    """Initialize the Zellandine configuration directory and files."""
+    from . import hermes_api
+    from .index import empty_index, save_index
+
+    dry_run = getattr(args, "dry_run", False)
+    force = getattr(args, "force", False)
+
+    home = Path(hermes_api.hermes_home())
+    zl_dir = home / "zellandine"
+    config_path = zl_dir / "config.yaml"
+    index_path = zl_dir / "zellandine-index.json"
+    artifacts_dir = zl_dir / "artifacts"
+
+    if dry_run:
+        print(f"[init dry-run] Would create: {zl_dir}")
+        print(f"[init dry-run] Would create: {config_path} (if missing)")
+        print(f"[init dry-run] Would create: {index_path} (if missing)")
+        return 0
+
+    # Create directories
+    zl_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[zellandine init] directory: {zl_dir}")
+
+    # Create config only if missing or --force
+    if not config_path.exists() or force:
+        import shutil
+        src = Path(__file__).parent.parent.parent.parent / "config.example.yaml"
+        # Fallback: write a minimal default if example not found
+        if src.exists():
+            shutil.copy(src, config_path)
+        else:
+            config_path.write_text(
+                "apply_mode: manual\nmin_confidence: 0.7\nmax_proposals: 5\n",
+                encoding="utf-8",
+            )
+        print(f"[zellandine init] created config: {config_path}")
+    else:
+        print(f"[zellandine init] config already exists (use --force to overwrite): {config_path}")
+
+    # Create empty index only if missing
+    if not index_path.exists():
+        save_index(empty_index(), index_path)
+        print(f"[zellandine init] created index: {index_path}")
+    else:
+        print(f"[zellandine init] index already exists: {index_path}")
+
     return 0
 
 

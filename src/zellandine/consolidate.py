@@ -192,9 +192,16 @@ def _passes_guards(p: Proposal, min_confidence: float, allow_soul_changes: bool)
     # Never delete skills; only patch/create/edit.
     if p.target == "skill" and p.action in ("remove",):
         return False
-    # Memory removals require high confidence.
-    if p.action == "remove" and p.confidence < 0.8:
-        return False
+    # Memory removals require high confidence and provenance.
+    if p.action == "remove":
+        if p.confidence < 0.85:
+            return False
+        if not p.provenance:
+            return False
+    # Archival replacements ([ARCHIVED] prefix) require confidence >= 0.75.
+    if p.action == "replace" and p.content.startswith("[ARCHIVED]"):
+        if p.confidence < 0.75:
+            return False
     return True
 
 
@@ -206,7 +213,7 @@ def _to_proposal(item: dict[str, Any], *, fallback_id: str) -> Proposal | None:
     content = str(item.get("content", "")).strip()
     if target not in _VALID_TARGETS or action not in _VALID_ACTIONS:
         return None
-    if not content and action not in ("remove",):
+    if not content and action not in ("remove", "patch"):
         return None
     # Reject proposals that would fail or no-op at apply time.
     target_entry = item.get("target_entry") or None

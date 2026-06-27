@@ -12,8 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import hermes_api
-from .artifact import read_manifest, read_proposals
+from . import hermes_api, index as idx_module
+from .artifact import content_hash, read_manifest, read_proposals
 
 
 def _audit(path: Path, entry: dict[str, Any]) -> None:
@@ -35,6 +35,85 @@ def _should_apply(p: dict[str, Any], *, auto: bool, auto_threshold: float,
         )
     # Manual mode: apply proposals explicitly marked approved.
     return bool(p.get("approved"))
+
+
+def _is_archival_replace(p: dict[str, Any]) -> bool:
+    """True if this replace proposal archives (prepends [ARCHIVED]) the target."""
+    return (
+        p.get("action") == "replace"
+        and str(p.get("content", "")).startswith("[ARCHIVED]")
+    )
+
+
+def _maybe_record_tombstone(index_data: dict[str, Any], p: dict[str, Any]) -> None:
+    """Record a tombstone if the proposal is a destructive or archival operation."""
+    action = p.get("action")
+    target = p.get("target", "")
+    target_entry = p.get("target_entry") or ""
+    proposal_id = p.get("id", "unknown")
+
+    if target not in ("memory", "user") or not target_entry:
+        return
+
+    if action == "remove":
+        idx_module.add_tombstone(
+            index_data,
+            target=target,
+            text=target_entry,
+            proposal_id=proposal_id,
+            reason=f"removed by proposal {proposal_id}",
+        )
+    elif _is_archival_replace(p):
+        idx_module.add_tombstone(
+            index_data,
+            target=target,
+            text=target_entry,
+            proposal_id=proposal_id,
+            reason=f"archived by proposal {proposal_id}",
+        )
+
+
+def _record_dirty_card(index_data: dict[str, Any], p: dict[str, Any]) -> None:
+    """Record a write-barrier dirty card for a successful mutation."""
+    action = p.get("action", "")
+    target = p.get("target", "")
+    proposal_id = p.get("id", "unknown")
+
+    if target == "skill":
+        skill_name = p.get("skill_name") or ""
+        if skill_name:
+            idx_module.add_dirty_card(
+                index_data,
+                target="skill",
+                text=skill_name,
+                proposal_id=proposal_id,
+                action="patch",
+                reason="proposal_applied",
+            )
+        return
+
+    # For memory/user: record content card (add/replace) and target_entry card (replace/remove)
+    content = p.get("content") or ""
+    target_entry = p.get("target_entry") or ""
+
+    if action in ("add", "replace") and content:
+        idx_module.add_dirty_card(
+            index_data,
+            target=target,
+            text=content,
+            proposal_id=proposal_id,
+            action=action,
+            reason="proposal_applied",
+        )
+    if action in ("replace", "remove") and target_entry:
+        idx_module.add_dirty_card(
+            index_data,
+            target=target,
+            text=target_entry,
+            proposal_id=proposal_id,
+            action=action,
+            reason="proposal_applied",
+        )
 
 
 def apply_artifact(
@@ -68,14 +147,46 @@ def apply_artifact(
                          "action": p.get("action"), "preview": True} for p in selected],
         }
 
+    # --- Safe-point check ---
+    current_memory = hermes_api.read_memory()
+    current_mem_hash = content_hash(current_memory.get("memory", []))
+    current_user_hash = content_hash(current_memory.get("user", []))
+    snapshot = getattr(manifest, "snapshot", None) or {}
+    drift_detected = False
+    if snapshot:
+        drift_detected = (
+            snapshot.get("memory_hash") != current_mem_hash
+            or snapshot.get("user_hash") != current_user_hash
+        )
+
+    # Under drift: filter proposals whose target_entry no longer exists in memory
+    all_current_entries = (
+        current_memory.get("memory", []) + current_memory.get("user", [])
+    )
+    skipped_stale = 0
+    safe_selected = []
+    for p in selected:
+        action = p.get("action")
+        target_entry = p.get("target_entry")
+        if drift_detected and action in ("replace", "remove") and target_entry:
+            if not any(target_entry in e or e in target_entry for e in all_current_entries):
+                skipped_stale += 1
+                _audit(artifact_path, {"event": "skip_stale", "id": p.get("id"),
+                                       "reason": "target_entry not found after drift"})
+                continue
+        safe_selected.append(p)
+
     # Snapshot memory before any mutation.
     backup = artifact_path / "backup"
     snapped = hermes_api.snapshot_memory(backup)
     _audit(artifact_path, {"event": "backup", "files": snapped})
 
+    # Load index for tombstone recording
+    index_data = idx_module.load_index()
+
     results: list[dict[str, Any]] = []
     applied = 0
-    for p in selected:
+    for p in safe_selected:
         try:
             res = _apply_one(p)
             # Native MemoryStore/skill_manage signal failure via {"success": False}
@@ -83,6 +194,10 @@ def apply_artifact(
             ok = not (isinstance(res, dict) and res.get("success") is False)
             if ok:
                 applied += 1
+                # Record tombstone for destructive/archival operations
+                _maybe_record_tombstone(index_data, p)
+                # Record dirty card (write barrier)
+                _record_dirty_card(index_data, p)
             results.append({"id": p.get("id"), "ok": ok, "result": res})
             _audit(artifact_path, {"event": "apply", "id": p.get("id"),
                                    "target": p.get("target"), "action": p.get("action"),
@@ -92,13 +207,31 @@ def apply_artifact(
             _audit(artifact_path, {"event": "apply", "id": p.get("id"),
                                    "ok": False, "error": str(exc)})
 
-    # Update manifest. Only declare "applied" if something actually changed.
+    # Save index (tombstones + dirty cards) — failure is non-fatal
+    try:
+        idx_module.save_index(index_data)
+    except Exception as exc:
+        _audit(artifact_path, {"event": "index_save_failed", "error": str(exc)})
+
+    # Update manifest with partial/applied/failed status
     manifest.applied_count = applied
-    if applied > 0:
+    total_selected = len(selected)
+    if applied == total_selected and applied > 0:
         manifest.status = "applied"
+    elif 0 < applied < total_selected:
+        manifest.status = "partially_applied"
+    elif applied == 0 and total_selected > 0:
+        if not manifest.status.startswith("applied"):  # don't overwrite an applied status
+            manifest.status = "failed" if not skipped_stale else "partially_applied"
     (artifact_path / "manifest.json").write_text(manifest.to_json(), encoding="utf-8")
 
-    return {"applied": applied, "selected": len(selected), "results": results}
+    return {
+        "applied": applied,
+        "selected": total_selected,
+        "skipped_stale": skipped_stale,
+        "drift_detected": drift_detected,
+        "results": results,
+    }
 
 
 def _apply_one(p: dict[str, Any]) -> Any:

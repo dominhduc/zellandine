@@ -5,7 +5,6 @@ Generate the dream report, write artifacts, deliver summaries.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 from .consolidate import Proposal
 from .synthesize import SynthesisResult
@@ -18,6 +17,7 @@ def generate_report(
     proposals: list[Proposal],
     synthesis: SynthesisResult | None = None,
     dry_run: bool = False,
+    quality_metrics: dict | None = None,
 ) -> str:
     """Generate the full dream report in Markdown.
 
@@ -59,12 +59,32 @@ def generate_report(
         for p in target_props:
             status = "✅" if p.approved else "⬜"
             lines.append(f"### {status} {p.id} — {p.action}")
-            lines.append(f"**Confidence:** {p.confidence} | **Risk:** {p.risk} | **Priority:** {p.priority}")
+            lines.append(
+                f"**Confidence:** {p.confidence} | **Risk:** {p.risk} | **Priority:** {p.priority}"
+            )
             lines.append(f"**Reason:** {p.reason}")
             lines.append(f"**Content:** {p.content}")
             if p.provenance:
                 lines.append(f"_Provenance: {p.provenance}_")
             lines.append("")
+
+    # GC Quality Metrics (only when present)
+    if quality_metrics:
+        lines.extend([
+            "## Memory GC Metrics",
+            "",
+            f"- Total entries: {quality_metrics.get('total_entries', 0)}",
+            f"- Live entries: {quality_metrics.get('live_entries', 0)}",
+            f"- Weak-live entries: {quality_metrics.get('weak_live_entries', 0)}",
+            f"- Duplicate entries: {quality_metrics.get('duplicate_entries', 0)}",
+            f"- Unknown entries: {quality_metrics.get('unknown_entries', 0)}",
+            f"- Young entries: {quality_metrics.get('young_entries', 0)}",
+            f"- Tenured entries: {quality_metrics.get('tenured_entries', 0)}",
+            f"- Pinned entries: {quality_metrics.get('pinned_entries', 0)}",
+            f"- Tombstones: {quality_metrics.get('tombstone_count', 0)}",
+            f"- Dirty cards pending: {quality_metrics.get('dirty_card_count', 0)}",
+            "",
+        ])
 
     # Synthesis (REM)
     if synthesis and synthesis.insights:

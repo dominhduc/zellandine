@@ -14,12 +14,31 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import hermes_api, state
-from .artifact import Manifest, artifact_dir, write_artifact
+from .artifact import Manifest, artifact_dir, content_hash, make_artifact_id, write_artifact
 from .collect import collect
 from .config import Config, build_provider, load_config
 from .consolidate import consolidate
 from .report import generate_report, generate_telegram_digest
 from .synthesize import synthesize
+
+
+def _filter_tombstoned_proposals(
+    proposals: list,
+    index: dict,
+) -> list:
+    """Remove add proposals whose content is tombstoned in the metadata index."""
+    from .index import is_tombstoned
+
+    result = []
+    for p in proposals:
+        if (
+            getattr(p, "target", None) in ("memory", "user")
+            and getattr(p, "action", None) == "add"
+            and is_tombstoned(index, target=p.target, text=p.content)
+        ):
+            continue
+        result.append(p)
+    return result
 
 
 def default_artifact_root() -> Path:
@@ -68,9 +87,19 @@ def run_cycle(
     log("collect", episodes=len(collected.episodes), sessions=collected.session_count,
         cron_errors=len(collected.cron_errors))
 
+    # Load and refresh metadata index (Phase 6)
+    from .index import load_index, save_index, refresh_index_from_entries, update_generations
+
+    raw_memory = hermes_api.read_memory()
+    idx = load_index()
+    idx = refresh_index_from_entries(
+        idx,
+        {"memory": raw_memory.get("memory", []), "user": raw_memory.get("user", [])},
+    )
+    idx = update_generations(idx)
+
     # Stage 2 — Consolidate
     mem = hermes_api.memory_context_block()
-    raw_memory = hermes_api.read_memory()
     consolidation = consolidate(
         collected,
         provider=provider,
@@ -82,19 +111,38 @@ def run_cycle(
         min_confidence=cfg.min_confidence,
         allow_soul_changes=cfg.allow_soul_changes,
     )
-    proposals = consolidation.proposals
+    proposals = _filter_tombstoned_proposals(consolidation.proposals, idx)
     log("consolidate", proposals=len(proposals), provider=consolidation.model_used)
 
-    # Stage 3 — Prune (duplicate detection); part of the "full" cycle only.
+    # Stage 3 — GC mark/sweep/compact; part of the "full" cycle only.
+    gc_result = None
     if depth == "full":
-        from .prune import find_duplicate_entries
+        from .memory_gc import collect_memory, extract_skill_names_safely
 
-        dup_proposals = find_duplicate_entries(
-            raw_memory.get("memory", []) + raw_memory.get("user", [])
+        recent_episode_texts = [
+            e.content for e in collected.episodes if getattr(e, "content", None)
+        ]
+        skill_context = hermes_api.skill_context_block()
+        skill_names = extract_skill_names_safely(skill_context)
+
+        gc_result = collect_memory(
+            memory_entries=raw_memory.get("memory", []),
+            user_entries=raw_memory.get("user", []),
+            skill_names=skill_names,
+            recent_episode_texts=recent_episode_texts,
+            max_proposals=cfg.max_proposals,
+            min_confidence=cfg.min_confidence,
+            index=idx,
         )
-        log("prune", duplicates=len(dup_proposals))
-        # Combine, honouring the max_proposals guard rail (consolidation first).
-        proposals = (proposals + dup_proposals)[: cfg.max_proposals]
+        log(
+            "gc",
+            proposals=len(gc_result.proposals),
+            duplicates=gc_result.metrics.duplicate_entries,
+            live=gc_result.metrics.live_entries,
+            weak_live=gc_result.metrics.weak_live_entries,
+            unknown=gc_result.metrics.unknown_entries,
+        )
+        proposals = (proposals + gc_result.proposals)[: cfg.max_proposals]
 
     # Stage 4 — Synthesize (REM); skipped in "light" depth, and skipped under
     # time pressure (it's best-effort and never committed to memory).
@@ -110,13 +158,15 @@ def run_cycle(
             log("synthesize", insights=len(synthesis.insights))
 
     # Stage 5 — Report
-    artifact_id = f"dream-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    artifact_id = make_artifact_id()
+    quality = gc_result.metrics.to_dict() if gc_result else None
     report = generate_report(
         artifact_id=artifact_id,
         episode_count=len(collected.episodes),
         proposals=proposals,
         synthesis=synthesis,
         dry_run=dry_run,
+        quality_metrics=quality,
     )
     digest = generate_telegram_digest(
         artifact_id=artifact_id,
@@ -125,6 +175,11 @@ def run_cycle(
         synthesis=synthesis,
     )
 
+    snapshot = {
+        "memory_hash": content_hash(raw_memory.get("memory", [])),
+        "user_hash": content_hash(raw_memory.get("user", [])),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
     manifest = Manifest(
         artifact_id=artifact_id,
         status="dry-run" if dry_run else "staged",
@@ -140,6 +195,8 @@ def run_cycle(
             "provider": consolidation.model_used,
             "session_lookback": session_limit,
         },
+        snapshot=snapshot,
+        quality=quality,
     )
 
     path = None
@@ -153,6 +210,7 @@ def run_cycle(
             proposal_count=len(proposals),
             session_ids=[d for d in (e.session_id for e in collected.episodes) if d],
         )
+        save_index(idx)
 
     return {
         "artifact_id": artifact_id,

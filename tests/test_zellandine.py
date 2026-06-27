@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-import pytest
 
 
 class TestScoring:
@@ -79,6 +77,38 @@ class TestPruneDuplicates:
         assert props and props[0].priority == "low"
         # Duplicate-merge suggestions must never auto-apply.
         assert not props[0].is_auto_applicable
+
+
+class TestArtifactId:
+    """Artifact ID generation — timestamped to prevent same-day collisions."""
+
+    def test_make_artifact_id_includes_time(self):
+        from datetime import datetime, timezone
+        from zellandine.artifact import make_artifact_id
+
+        a = make_artifact_id(datetime(2026, 6, 26, 1, 2, 3, tzinfo=timezone.utc))
+        b = make_artifact_id(datetime(2026, 6, 26, 1, 2, 4, tzinfo=timezone.utc))
+        assert a == "dream-2026-06-26T01-02-03Z"
+        assert b == "dream-2026-06-26T01-02-04Z"
+        assert a != b
+
+    def test_make_artifact_id_filesystem_safe(self):
+        from datetime import datetime, timezone
+        from zellandine.artifact import make_artifact_id
+
+        aid = make_artifact_id(datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc))
+        # No characters that would break filesystem paths
+        assert "/" not in aid
+        assert ":" not in aid
+        assert " " not in aid
+
+    def test_make_artifact_id_default_uses_utc_now(self):
+        from zellandine.artifact import make_artifact_id
+
+        aid = make_artifact_id()
+        assert aid.startswith("dream-")
+        assert "T" in aid
+        assert aid.endswith("Z")
 
 
 class TestArtifact:
@@ -162,7 +192,10 @@ class TestState:
         from zellandine import state
 
         monkeypatch.setattr("zellandine.state.get_hermes_home", lambda: tmp_path)
-        monkeypatch.setattr("zellandine.state.state_path", lambda: tmp_path / "zellandine" / "state.json")
+        monkeypatch.setattr(
+            "zellandine.state.state_path",
+            lambda: tmp_path / "zellandine" / "state.json",
+        )
 
         s = state.read_state()
         assert s["last_dream_at"] is None
@@ -441,11 +474,14 @@ class TestDedup:
 
         payload = (
             '[{"target":"memory","action":"add",'
-            '"content":"Based in Springfield, USA. Timezone GMT-6. Never greet with assumed time of day.",'
+            '"content":"Based in Springfield, USA. Timezone GMT-6.'
+            ' Never greet with assumed time of day.",'
             '"confidence":0.95}]'
         )
         existing = [
-            "Based in Springfield, USA. Timezone GMT-6. NEVER greet with assumed time-of-day — always check the real Springfield clock first."
+            "Based in Springfield, USA. Timezone GMT-6."
+            " NEVER greet with assumed time-of-day"
+            " — always check the real Springfield clock first."
         ]
         res = consolidate(
             self._collected(),

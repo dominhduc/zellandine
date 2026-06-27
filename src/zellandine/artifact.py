@@ -11,6 +11,7 @@ Each dream cycle writes a self-contained artifact directory:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -18,6 +19,18 @@ from pathlib import Path
 from typing import Any
 
 from .consolidate import Proposal
+
+
+def content_hash(value: object) -> str:
+    """Deterministic SHA-256 hash of a JSON-serialisable value."""
+    payload = json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def make_artifact_id(now: datetime | None = None) -> str:
+    """Return a timestamped artifact ID that is unique at second-level precision."""
+    now = now or datetime.now(timezone.utc)
+    return "dream-" + now.strftime("%Y-%m-%dT%H-%M-%SZ")
 
 
 @dataclass
@@ -35,12 +48,14 @@ class Manifest:
     applied_count: int = 0
     reverted_count: int = 0
     config: dict[str, Any] = field(default_factory=dict)
+    snapshot: dict[str, Any] | None = None  # safe-point hashes written at run time
+    quality: dict[str, Any] | None = None   # GC metrics (Phase 10)
 
     def __post_init__(self) -> None:
         if not self.created_at:
             self.created_at = datetime.now(timezone.utc).isoformat()
         if not self.artifact_id:
-            self.artifact_id = f"dream-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+            self.artifact_id = make_artifact_id()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -52,7 +67,7 @@ class Manifest:
 def artifact_dir(artifact_root: Path, artifact_id: str | None = None) -> Path:
     """Get or create the artifact directory for a given ID."""
     if artifact_id is None:
-        artifact_id = f"dream-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        artifact_id = make_artifact_id()
     path = artifact_root / artifact_id
     path.mkdir(parents=True, exist_ok=True)
     (path / "backup").mkdir(exist_ok=True)
@@ -93,9 +108,11 @@ def write_artifact(
 
 
 def read_manifest(path: Path) -> Manifest:
-    """Read a manifest from an artifact directory."""
+    """Read a manifest from an artifact directory. Tolerant of missing optional fields."""
     data = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
-    return Manifest(**data)
+    # Keep only known fields for forward/backward compatibility
+    known = {f.name for f in __import__("dataclasses").fields(Manifest)}
+    return Manifest(**{k: v for k, v in data.items() if k in known})
 
 
 def read_proposals(path: Path) -> list[dict[str, Any]]:
