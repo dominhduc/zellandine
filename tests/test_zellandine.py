@@ -5,80 +5,6 @@ import json
 
 
 
-class TestScoring:
-    """Stage 3 — importance scoring."""
-
-    def test_fresh_critical_entry_scores_high(self):
-        from zellandine.prune import score_entry
-
-        result = score_entry("⚠️ NEVER greet without checking clock", age_days=1, correction_count=5)
-        assert result.score > 0.3
-        assert result.recommendation == "keep"
-
-    def test_old_unused_entry_flags_archive(self):
-        from zellandine.prune import score_entry
-
-        result = score_entry("Temporary config note", age_days=200, correction_count=0)
-        assert result.recommendation == "archive"
-
-    def test_very_old_unused_entry_flags_remove(self):
-        from zellandine.prune import score_entry
-
-        result = score_entry("Stale reference", age_days=365, correction_count=0)
-        assert result.recommendation == "remove"
-
-    def test_referenced_entry_survives_age(self):
-        from zellandine.prune import score_entry
-
-        result = score_entry("Important path", age_days=200, correction_count=8)
-        assert result.recommendation == "keep"
-
-    def test_recency_factor_never_below_floor(self):
-        from zellandine.prune import score_entry
-
-        result = score_entry("Old entry", age_days=9999, correction_count=0)
-        assert result.recency_factor == 0.1  # floor
-
-
-class TestPruneDuplicates:
-    """Stage 3 — metadata-free duplicate detection over memory entries."""
-
-    def test_flags_near_identical_entries(self):
-        from zellandine.prune import find_duplicate_entries
-
-        entries = [
-            "User prefers concise British English replies.",
-            "User likes concise replies in British English.",
-            "User is based in Springfield, USA, GMT-6 timezone.",
-        ]
-        props = find_duplicate_entries(entries)
-        assert len(props) >= 1
-        assert all(p.target == "memory" for p in props)
-        # Proposals must carry a target_entry so they're applyable/valid.
-        assert all(p.target_entry for p in props)
-        # Consolidation means REMOVING the redundant entry (not replacing it with
-        # a copy of the one we keep — that would create two identical entries).
-        assert all(p.action == "remove" for p in props)
-
-    def test_no_duplicates_when_distinct(self):
-        from zellandine.prune import find_duplicate_entries
-
-        entries = ["Likes cats.", "Works at Initech.", "Based in Springfield."]
-        assert find_duplicate_entries(entries) == []
-
-    def test_low_priority_and_not_auto_applicable(self):
-        from zellandine.prune import find_duplicate_entries
-
-        entries = [
-            "User prefers concise British English replies.",
-            "User likes concise replies in British English.",
-        ]
-        props = find_duplicate_entries(entries)
-        assert props and props[0].priority == "low"
-        # Duplicate-merge suggestions must never auto-apply.
-        assert not props[0].is_auto_applicable
-
-
 class TestArtifactId:
     """Artifact ID generation — timestamped to prevent same-day collisions."""
 
@@ -530,7 +456,7 @@ class TestDedup:
 
 
 class TestRunCyclePrune:
-    """Orchestrator wires prune (Stage 3) into the cycle."""
+    """Orchestrator wires the GC collector (Stage 3) into the cycle."""
 
     def _patch_hermes(self, monkeypatch, memory):
         from zellandine import hermes_api
@@ -560,7 +486,7 @@ class TestRunCyclePrune:
                                artifact_root=tmp_path)
         assert summary["proposal_count"] >= 1
 
-    def test_light_depth_skips_prune(self, tmp_path, monkeypatch):
+    def test_light_depth_skips_gc(self, tmp_path, monkeypatch):
         from zellandine import run
         from zellandine.config import Config
 
@@ -572,7 +498,7 @@ class TestRunCyclePrune:
         cfg.llm = {"provider": "offline"}
         summary = run.run_cycle(config=cfg, depth="light", dry_run=True,
                                artifact_root=tmp_path)
-        # light = collect + consolidate only; no prune, no synthesis
+        # light = collect + consolidate only; no GC, no synthesis
         assert summary["proposal_count"] == 0
         assert summary["insight_count"] == 0
 

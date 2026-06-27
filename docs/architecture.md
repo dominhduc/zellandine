@@ -267,7 +267,6 @@ zellandine/
 │       ├── mark.py          # Stage 3: liveness marking (LIVE/WEAK_LIVE/DUPLICATE/UNKNOWN)
 │       ├── liveness.py      # Stage 3: Generation/Liveness enums + header primitives
 │       ├── index.py         # Stage 3: metadata sidecar (generations/tombstones/dirty cards)
-│       ├── prune.py         # Legacy importance-scoring utilities (not wired into the cycle)
 │       ├── synthesize.py    # Stage 4: REM pattern detection
 │       ├── report.py        # Stage 5: report + Telegram digest (incl. GC metrics)
 │       ├── artifact.py      # Artifact read/write/validate + safe-point hashes
