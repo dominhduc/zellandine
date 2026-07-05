@@ -250,15 +250,57 @@ def refresh_index_from_entries(
                     "contradiction_count": 0,
                     "pinned": is_pinned_text(text),
                     "ttl_days": None,
-                    "notes": {"snippet": text[:120]},
+                    "notes": {
+                        "snippet": text[:120],
+                        "source_proposal_ids": [],
+                        "source_dream_cycle": None,
+                        "source_episode_type": None,
+                    },
                 }
             else:
-                # Subsequent sight — update last_seen_at, re-check pinned
+                # Subsequent sight — update last_seen_at, re-check pinned.
+                # Provenance (source_proposal_ids etc.) is preserved, never
+                # overwritten — only backfilled with empty defaults if absent.
                 existing["last_seen_at"] = timestamp
                 if is_pinned_text(text):
                     existing["generation"] = Generation.PINNED.value
                     existing["pinned"] = True
                 # Refresh snippet in case text evolved
-                existing.setdefault("notes", {})["snippet"] = text[:120]
+                notes = existing.setdefault("notes", {})
+                notes["snippet"] = text[:120]
+                notes.setdefault("source_proposal_ids", [])
+                notes.setdefault("source_dream_cycle", None)
+                notes.setdefault("source_episode_type", None)
 
     return index
+
+
+def query_provenance(
+    index: dict[str, Any],
+    *,
+    entry_text: str,
+    target: str,
+) -> dict[str, Any] | None:
+    """Look up the provenance chain for a memory entry.
+
+    Returns a flattened view of the index entry (including provenance notes)
+    if found, else None. This lets any consumer ask: "Where did this memory
+    come from?"
+    """
+    h = stable_entry_hash(target, entry_text)
+    entry = index.get("entries", {}).get(h)
+    if entry is None:
+        return None
+    return {
+        "entry_hash": h,
+        "target": target,
+        "generation": entry.get("generation"),
+        "created_at": entry.get("created_at"),
+        "last_seen_at": entry.get("last_seen_at"),
+        "source_proposal_ids": entry.get("notes", {}).get("source_proposal_ids", []),
+        "source_dream_cycle": entry.get("notes", {}).get("source_dream_cycle"),
+        "source_episode_type": entry.get("notes", {}).get("source_episode_type"),
+        "reference_count": entry.get("reference_count", 0),
+        "user_confirmed_count": entry.get("user_confirmed_count", 0),
+        "contradiction_count": entry.get("contradiction_count", 0),
+    }

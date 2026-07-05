@@ -105,6 +105,7 @@ def consolidate(
     min_confidence: float = 0.7,
     allow_soul_changes: bool = False,
     model: str | None = None,
+    acceptance_hint: str = "",
 ) -> ConsolidationResult:
     """Consolidate collected episodes into structured proposals (Stage 2).
 
@@ -123,6 +124,7 @@ def consolidate(
         "memory": current_memory,
         "user": current_user_profile,
         "skills": skill_list,
+        "acceptance_hint": acceptance_hint,
     }
     provider_name = getattr(provider, "name", "")
     try:
@@ -159,7 +161,12 @@ def consolidate(
 
 
 def _significant_words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-zA-Z0-9]{4,}", text.lower())}
+    """Extract significant words for dedup matching.
+
+    Uses \\w (Unicode-aware) so Vietnamese, CJK, Cyrillic, etc. are included.
+    Minimum length 4 to skip common stop words.
+    """
+    return {w for w in re.findall(r"\w{4,}", text.lower(), flags=re.UNICODE)}
 
 
 def _is_duplicate(content: str, existing_entries: list[str], threshold: float = 0.7) -> bool:

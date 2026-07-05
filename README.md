@@ -155,6 +155,19 @@ forgetting:
 
 If credentials or endpoint are missing, the provider **degrades gracefully to offline** so the cycle always runs.
 
+### Project context (optional)
+
+Episodes are grouped by project in the consolidation prompt. Keyword→project
+mappings are deployment-specific: define yours in
+`~/.hermes/zellandine/projects.json` (falls back to a small generic set):
+
+```json
+{
+  "my-client": ["client name", "their product"],
+  "email": ["email", "gmail", "inbox", "triage"]
+}
+```
+
 ## Development
 
 ```bash

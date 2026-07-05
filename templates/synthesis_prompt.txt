@@ -14,6 +14,8 @@ day's episodes for patterns that no single session contained.
 2. **Connections** — non-obvious links between disparate events
 3. **Drift alerts** — the agent's behaviour drifting from stated preferences
 4. **Suggestions** — novel recombinations worth surfacing
+5. **Trend tracking** — compare today's patterns with PAST INSIGHTS.
+   Has a previously-flagged pattern intensified, resolved, or evolved?
 
 ## Output format
 
@@ -31,6 +33,10 @@ Return ONLY the JSON array.
 """
 
 USER_PROMPT_TEMPLATE = """\
+## Past Insights (from previous dream cycles)
+
+{past_insights}
+
 ## Today's Episodes
 
 {episodes}

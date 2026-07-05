@@ -68,6 +68,7 @@ def synthesize(
     collected: CollectionResult,
     proposals: list[Proposal],
     *,
+    past_insights: str = "",
     provider: Any = None,
     max_insights: int = 3,
     model: str | None = None,
@@ -92,7 +93,15 @@ def synthesize(
     ) or "(none)"
 
     try:
-        raw = provider.synthesize(collected.to_prompt_block(), proposals_text)
+        try:
+            raw = provider.synthesize(
+                collected.to_prompt_block(),
+                proposals_text,
+                past_insights=past_insights,
+            )
+        except TypeError:
+            # Fallback for providers that don't accept past_insights yet.
+            raw = provider.synthesize(collected.to_prompt_block(), proposals_text)
     except Exception as exc:
         # REM synthesis is best-effort — never crash the cycle over it.
         import logging

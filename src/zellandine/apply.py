@@ -1,6 +1,6 @@
 """Apply and revert staged proposals against live Hermes state.
 
-This is the ONLY module that mutates Alfred's memory/skills, and only when
+This is the ONLY module that mutates the agent's memory/skills, and only when
 invoked explicitly via `zellandine apply`. Before applying, the current
 memory files are snapshotted into the artifact's backup/ dir so the whole
 operation is revertable.
@@ -73,8 +73,12 @@ def _maybe_record_tombstone(index_data: dict[str, Any], p: dict[str, Any]) -> No
         )
 
 
-def _record_dirty_card(index_data: dict[str, Any], p: dict[str, Any]) -> None:
-    """Record a write-barrier dirty card for a successful mutation."""
+def _record_dirty_card(
+    index_data: dict[str, Any],
+    p: dict[str, Any],
+    artifact_id: str | None = None,
+) -> None:
+    """Record a write-barrier dirty card AND provenance for a successful mutation."""
     action = p.get("action", "")
     target = p.get("target", "")
     proposal_id = p.get("id", "unknown")
@@ -114,6 +118,20 @@ def _record_dirty_card(index_data: dict[str, Any], p: dict[str, Any]) -> None:
             action=action,
             reason="proposal_applied",
         )
+
+    # Update provenance on the index entry (if it's already indexed — new
+    # content gets indexed on the next cycle's refresh, so this backfills
+    # provenance for entries the index has already seen).
+    from .liveness import stable_entry_hash
+
+    if action in ("add", "replace") and content and target in ("memory", "user"):
+        h = stable_entry_hash(target, content)
+        entry = index_data.setdefault("entries", {}).get(h)
+        if entry is not None:
+            notes = entry.setdefault("notes", {})
+            notes.setdefault("source_proposal_ids", []).append(proposal_id)
+            if artifact_id and not notes.get("source_dream_cycle"):
+                notes["source_dream_cycle"] = artifact_id
 
 
 def apply_artifact(
@@ -196,8 +214,8 @@ def apply_artifact(
                 applied += 1
                 # Record tombstone for destructive/archival operations
                 _maybe_record_tombstone(index_data, p)
-                # Record dirty card (write barrier)
-                _record_dirty_card(index_data, p)
+                # Record dirty card (write barrier) + provenance
+                _record_dirty_card(index_data, p, artifact_id=manifest.artifact_id)
             results.append({"id": p.get("id"), "ok": ok, "result": res})
             _audit(artifact_path, {"event": "apply", "id": p.get("id"),
                                    "target": p.get("target"), "action": p.get("action"),
@@ -224,6 +242,34 @@ def apply_artifact(
         if not manifest.status.startswith("applied"):  # don't overwrite an applied status
             manifest.status = "failed" if not skipped_stale else "partially_applied"
     (artifact_path / "manifest.json").write_text(manifest.to_json(), encoding="utf-8")
+
+    # Record acceptance outcome for cross-cycle self-correction — best-effort,
+    # a state write failure must never fail an otherwise successful apply.
+    try:
+        from collections import defaultdict
+
+        from .state import record_acceptance
+
+        action_counts: dict[str, dict[str, int]] = defaultdict(
+            lambda: {"proposed": 0, "applied": 0}
+        )
+        for p in proposals:
+            action_counts[p.get("action", "unknown")]["proposed"] += 1
+        applied_ids = {r.get("id") for r in results if r.get("ok")}
+        for p in proposals:
+            if p.get("id") in applied_ids:
+                action_counts[p.get("action", "unknown")]["applied"] += 1
+
+        record_acceptance(
+            artifact_id=manifest.artifact_id,
+            proposed=len(proposals),
+            applied=applied,
+            rejected=len(selected) - applied,  # selected but failed to apply
+            reverted=0,
+            action_breakdown=dict(action_counts),
+        )
+    except Exception as exc:
+        _audit(artifact_path, {"event": "acceptance_record_failed", "error": str(exc)})
 
     return {
         "applied": applied,

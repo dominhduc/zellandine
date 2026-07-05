@@ -100,6 +100,14 @@ def run_cycle(
 
     # Stage 2 — Consolidate
     mem = hermes_api.memory_context_block()
+
+    # Self-assessment: past acceptance rates feed back into the prompt so the
+    # LLM can self-correct. Best-effort — never blocks the cycle.
+    try:
+        acceptance_hint = state.acceptance_context()
+    except Exception:
+        acceptance_hint = ""
+
     consolidation = consolidate(
         collected,
         provider=provider,
@@ -110,6 +118,7 @@ def run_cycle(
         max_proposals=cfg.max_proposals,
         min_confidence=cfg.min_confidence,
         allow_soul_changes=cfg.allow_soul_changes,
+        acceptance_hint=acceptance_hint,
     )
     proposals = _filter_tombstoned_proposals(consolidation.proposals, idx)
     log("consolidate", proposals=len(proposals), provider=consolidation.model_used)
@@ -146,6 +155,9 @@ def run_cycle(
 
     # Stage 4 — Synthesize (REM); skipped in "light" depth, and skipped under
     # time pressure (it's best-effort and never committed to memory).
+    # artifact_id is minted here (rather than at Stage 5) so recorded insights
+    # can point back at the dream cycle that produced them.
+    artifact_id = make_artifact_id()
     synthesis = None
     synthesis_skipped = False
     if depth == "full":
@@ -154,11 +166,29 @@ def run_cycle(
             synthesis_skipped = True
             log("synthesize", skipped=True, elapsed=round(elapsed, 1))
         else:
-            synthesis = synthesize(collected, proposals, provider=provider)
+            # Cross-cycle context: what past dreams noticed. Best-effort.
+            try:
+                past_insights = state.past_insights_block()
+            except Exception:
+                past_insights = ""
+
+            synthesis = synthesize(
+                collected, proposals, past_insights=past_insights, provider=provider
+            )
             log("synthesize", insights=len(synthesis.insights))
 
+            # Record this cycle's insights for future cycles (not in dry-run —
+            # the same gate as every other state write in this function).
+            if synthesis.insights and not dry_run:
+                try:
+                    state.record_insights(
+                        artifact_id,
+                        [ins.to_dict() for ins in synthesis.insights],
+                    )
+                except Exception:
+                    pass
+
     # Stage 5 — Report
-    artifact_id = make_artifact_id()
     quality = gc_result.metrics.to_dict() if gc_result else None
     report = generate_report(
         artifact_id=artifact_id,

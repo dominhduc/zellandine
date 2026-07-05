@@ -30,8 +30,10 @@ artifacts/
 backup/
 *.dream-state.json
 
-# Internal dev log (not for public repo)
+# Internal dev logs / working plans (not for public repo)
 docs/PLAN.md
+docs/enhancement-plan.md
+zellandine_gc_upgrade_plan.md
 
 # OS
 .DS_Store

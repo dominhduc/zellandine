@@ -40,6 +40,10 @@ Return a JSON array. Each element is a proposal:
 7. If an episode is already well-captured in memory, skip it.
 8. Consolidate similar observations into a single proposal.
 9. Return ONLY the JSON array — no commentary.
+10. Episodes are tagged with [project] context. When proposing memory changes,
+    consider whether a correction is project-specific (tied to one project's
+    workflow) or a general preference. Tag the proposal's reason with the
+    project name when relevant.
 """
 
 USER_PROMPT_TEMPLATE = """\
@@ -54,6 +58,10 @@ USER_PROMPT_TEMPLATE = """\
 ## Installed Skills
 
 {skill_list}
+
+## Self-Assessment
+
+{acceptance_hint}
 
 ## Today's Episodes
 

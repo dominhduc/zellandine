@@ -25,7 +25,13 @@ class DreamProvider(Protocol):
         """Stage 2: episodes → LLM analysis (JSON proposals text)."""
         raise NotImplementedError
 
-    def synthesize(self, episodes_text: str, proposals_text: str) -> str:
+    def synthesize(
+        self,
+        episodes_text: str,
+        proposals_text: str,
+        *,
+        past_insights: str = "",
+    ) -> str:
         """Stage 4: cross-session pattern detection (JSON insights text)."""
         raise NotImplementedError
 
@@ -62,7 +68,7 @@ class OfflineMarkerProvider:
                 })
         return json.dumps(proposals, ensure_ascii=False, indent=2)
 
-    def synthesize(self, episodes_text: str, proposals_text: str) -> str:
+    def synthesize(self, episodes_text: str, proposals_text: str, **kwargs) -> str:
         return "[]"
 
 
@@ -133,15 +139,26 @@ class OpenAICompatibleProvider:
             current_memory=ctx.get("memory", ""),
             current_user=ctx.get("user", ""),
             skill_list=ctx.get("skills", ""),
+            acceptance_hint=ctx.get("acceptance_hint", ""),
             episodes=episodes_text,
         )
         return self._call(system, user)
 
-    def synthesize(self, episodes_text: str, proposals_text: str) -> str:
+    def synthesize(
+        self,
+        episodes_text: str,
+        proposals_text: str,
+        *,
+        past_insights: str = "",
+    ) -> str:
         from .prompts import synthesis_prompts
 
         system, user_tmpl = synthesis_prompts()
-        user = user_tmpl.format(episodes=episodes_text, proposals=proposals_text)
+        user = user_tmpl.format(
+            episodes=episodes_text,
+            proposals=proposals_text,
+            past_insights=past_insights,
+        )
         # Higher temperature for REM
         old_temp = self.temperature
         self.temperature = 0.6

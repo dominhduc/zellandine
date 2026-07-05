@@ -4,6 +4,7 @@ Gather raw material from recent Hermes sessions and cron outputs.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -22,6 +23,7 @@ class Episode:
     severity: str = "normal"  # low | normal | high
     existing_memory_match: str | None = None
     session_id: str | None = None
+    project: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +34,7 @@ class Episode:
             "severity": self.severity,
             "existing_memory_match": self.existing_memory_match,
             "session_id": self.session_id,
+            "project": self.project,
         }
 
 
@@ -57,9 +60,31 @@ class CollectionResult:
             f"### Collected episodes ({len(self.episodes)} from {self.session_count} sessions)",
             "",
         ]
+
+        # Grouped summary so the LLM can see which project contexts are hot.
+        by_project: dict[str, list[Episode]] = {}
+        ungrouped: list[Episode] = []
+        for ep in self.episodes:
+            if ep.project:
+                by_project.setdefault(ep.project, []).append(ep)
+            else:
+                ungrouped.append(ep)
+
+        if by_project:
+            lines.append("**By project context:**")
+            for project, eps in sorted(by_project.items(), key=lambda x: -len(x[1])):
+                corrections = sum(1 for e in eps if e.type == "correction")
+                lines.append(
+                    f"- **{project}**: {len(eps)} episodes"
+                    + (f" ({corrections} corrections)" if corrections else "")
+                )
+            lines.append(f"- **(unclassified)**: {len(ungrouped)} episodes")
+            lines.append("")
+
         for i, ep in enumerate(self.episodes, 1):
+            tag = f"[{ep.project}] " if ep.project else ""
             lines.append(
-                f"{i}. **[{ep.type}]** {ep.content} "
+                f"{i}. **[{ep.type}]** {tag}{ep.content} "
                 f"_(source: {ep.source}, severity: {ep.severity})_"
             )
             if ep.existing_memory_match:
@@ -107,14 +132,64 @@ def _classify(text: str) -> tuple[str, str]:
     return "info", "low"
 
 
+# Generic starter keywords — case-insensitive substring match. Projects are
+# deployment-specific, so define your own in ~/.hermes/zellandine/projects.json:
+#   {"my-project": ["keyword", "other keyword"], ...}
+# Keys are project names, values are lists of substrings to match.
+_DEFAULT_PROJECT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "email": ("email", "gmail", "inbox", "triage"),
+    "deploy": ("deploy", "release", "rollout"),
+    "docs": ("readme", "changelog", "documentation"),
+}
+
+
+def _load_project_keywords() -> dict[str, tuple[str, ...]]:
+    """Load user-defined project keywords, falling back to generic defaults.
+
+    Never raises — a missing or malformed projects.json degrades to defaults.
+    """
+    try:
+        from . import hermes_api
+
+        path = Path(hermes_api.hermes_home()) / "zellandine" / "projects.json"
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data:
+                return {
+                    str(name): tuple(str(kw).lower() for kw in kws)
+                    for name, kws in data.items()
+                    if isinstance(kws, (list, tuple)) and kws
+                }
+    except Exception:
+        pass
+    return _DEFAULT_PROJECT_KEYWORDS
+
+
+def _detect_project(
+    text: str,
+    keywords: dict[str, tuple[str, ...]] | None = None,
+) -> str | None:
+    """Infer project context from episode text via keyword matching.
+
+    Returns the project key or None.
+    """
+    if keywords is None:
+        keywords = _load_project_keywords()
+    lowered = text.lower()
+    for project, kws in keywords.items():
+        if any(kw in lowered for kw in kws):
+            return project
+    return None
+
+
 def _match_existing_memory(text: str, memory_entries: list[str]) -> str | None:
     """Crude overlap match: does an existing memory entry share salient words?"""
-    words = {w for w in re.findall(r"[a-zA-Z]{5,}", text.lower())}
+    words = {w for w in re.findall(r"\w{4,}", text.lower(), flags=re.UNICODE)}
     if not words:
         return None
     best, best_overlap = None, 0
     for entry in memory_entries:
-        ewords = {w for w in re.findall(r"[a-zA-Z]{5,}", entry.lower())}
+        ewords = {w for w in re.findall(r"\w{4,}", entry.lower(), flags=re.UNICODE)}
         overlap = len(words & ewords)
         if overlap > best_overlap:
             best, best_overlap = entry, overlap
@@ -137,6 +212,7 @@ def collect(
     mem_entries = memory.get("memory", []) + memory.get("user", [])
 
     digests = hermes_api.read_session_digests(limit=session_limit)
+    project_keywords = _load_project_keywords()
     episodes: list[Episode] = []
     for d in digests:
         sid = d.get("session_id")
@@ -155,6 +231,7 @@ def collect(
                     severity=severity,
                     existing_memory_match=_match_existing_memory(turn, mem_entries),
                     session_id=sid,
+                    project=_detect_project(turn, project_keywords),
                 )
             )
 
