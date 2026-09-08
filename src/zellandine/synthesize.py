@@ -72,11 +72,17 @@ def synthesize(
     provider: Any = None,
     max_insights: int = 3,
     model: str | None = None,
+    validated_atoms_context: str = "",
 ) -> SynthesisResult:
     """REM synthesis pass — cross-session pattern detection (Stage 4).
 
     Second provider pass (higher temperature): episodes + proposals → insights.
     Insights are NOT committed to memory — they surface in the report only.
+
+    When `validated_atoms_context` is provided, the synthesis pass considers
+    facts the user has formally demonstrated mastery of (via LERNIN lessons).
+    This lets REM surface insights about what's confirmed vs what's still
+    emerging.
     """
     if provider is None:
         from .providers import OfflineMarkerProvider
@@ -92,16 +98,26 @@ def synthesize(
         f"- [{p.target}/{p.action}] {p.content} (conf {p.confidence})" for p in proposals
     ) or "(none)"
 
+    # Augment the episodes block with validated atoms if provided
+    if validated_atoms_context:
+        episodes_block = (
+            collected.to_prompt_block()
+            + "\n\n## Validated Knowledge (confirmed through lessons)\n"
+            + validated_atoms_context
+        )
+    else:
+        episodes_block = collected.to_prompt_block()
+
     try:
         try:
             raw = provider.synthesize(
-                collected.to_prompt_block(),
+                episodes_block,
                 proposals_text,
                 past_insights=past_insights,
             )
         except TypeError:
             # Fallback for providers that don't accept past_insights yet.
-            raw = provider.synthesize(collected.to_prompt_block(), proposals_text)
+            raw = provider.synthesize(episodes_block, proposals_text)
     except Exception as exc:
         # REM synthesis is best-effort — never crash the cycle over it.
         import logging

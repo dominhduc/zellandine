@@ -7,29 +7,69 @@ SYSTEM_PROMPT = """\
 You are a memory consolidation engine running during an AI agent's sleep cycle.
 
 Your job: analyze the day's session episodes and the agent's current memory state,
-then propose targeted updates that make the agent smarter for the next session.
+then produce TWO outputs:
+1. **Proposals** — targeted updates to memory, user profile, or skills
+2. **Atoms** — factual units extracted from sessions (for shared knowledge base)
 
 ## Output format
 
-Return a JSON array. Each element is a proposal:
+Return a JSON object with two arrays:
 
 {
-  "id": "dream-001",
-  "target": "memory" | "user" | "skill",
-  "action": "add" | "replace" | "remove" | "patch",
-  "content": "The text to add or the new content",
-  "target_entry": "old_text to match (for replace/remove only)",
-  "skill_name": "skill-name (for skill target only)",
-  "old_string": "text to find (for skill patch only)",
-  "new_string": "replacement text (for skill patch only)",
-  "reason": "Why this change is needed",
-  "confidence": 0.0-1.0,
-  "risk": "low" | "medium" | "high",
-  "priority": "low" | "normal" | "high",
-  "provenance": "session IDs where this was observed"
+  "proposals": [
+    {
+      "id": "dream-001",
+      "target": "memory" | "user" | "skill",
+      "action": "add" | "replace" | "remove" | "patch",
+      "content": "The text to add or the new content",
+      "target_entry": "old_text to match (for replace/remove only)",
+      "skill_name": "skill-name (for skill target only)",
+      "old_string": "text to find (for skill patch only)",
+      "new_string": "replacement text (for skill patch only)",
+      "reason": "Why this change is needed",
+      "confidence": 0.0-1.0,
+      "risk": "low" | "medium" | "high",
+      "priority": "low" | "normal" | "high",
+      "provenance": "session IDs where this was observed"
+    }
+  ],
+  "atoms": [
+    {
+      "id": "topic-name-YYYY-MM-DD",
+      "content": "The factual statement",
+      "evidence": "What was observed (session refs + quotes)",
+      "pattern": "Why this matters (is it a struggle? a success? a new discovery?)",
+      "connections": ["related-topic-1", "related-topic-2"],
+      "confidence": 0.0-1.0,
+      "observed_count": 3,
+      "source_sessions": ["session-id-1", "session-id-2"],
+      "tags": ["rag", "azure", "grounding"],
+      "status": "proposed" | "pending_validation"
+    }
+  ]
 }
 
-## Rules
+## Atom extraction rules
+
+Extract atoms when you observe:
+- **User explaining a concept** (did they get it right? did they struggle?)
+- **User asking the same question repeatedly** (suggests knowledge gap)
+- **User making the same mistake** (struggle pattern)
+- **User demonstrating mastery** (validated knowledge)
+- **New important facts discovered** (project structure, tool quirks, etc.)
+
+For each atom:
+- `id`: `{topic}-{YYYY-MM-DD}` (kebab-case topic, date from first observation)
+- `content`: The factual statement itself (clear, concise)
+- `evidence`: What you observed (session IDs + brief quotes/summaries)
+- `pattern`: Why this atom exists (emerging understanding, struggle, validation, new fact)
+- `connections`: Related topics/concepts (if known)
+- `observed_count`: How many times you saw this (frequency signal)
+- `status`:
+  - "proposed" if single observation or uncertain
+  - "pending_validation" if user demonstrated partial mastery
+
+## Proposal rules
 
 1. Maximum 5 proposals per cycle. Choose the most impactful.
 2. Only propose changes you are confident about (≥ 0.7).
@@ -39,11 +79,20 @@ Return a JSON array. Each element is a proposal:
 6. Prefer updating existing entries over creating new ones.
 7. If an episode is already well-captured in memory, skip it.
 8. Consolidate similar observations into a single proposal.
-9. Return ONLY the JSON array — no commentary.
-10. Episodes are tagged with [project] context. When proposing memory changes,
-    consider whether a correction is project-specific (tied to one project's
-    workflow) or a general preference. Tag the proposal's reason with the
-    project name when relevant.
+9. Episodes are tagged with [project] context. When proposing memory changes,
+   consider whether a correction is project-specific (tied to one project's
+   workflow) or a general preference. Tag the proposal's reason with the
+   project name when relevant.
+10. **Atoms are separate from proposals.** Don't duplicate: if you propose a memory
+    change to capture a fact, don't also extract an atom for the same fact.
+    Atoms are for the shared knowledge base (alfred-knowledge); proposals are for
+    Hermes's internal memory (MEMORY.md/USER.md).
+
+## Return format
+
+Return ONLY the JSON object with "proposals" and "atoms" arrays. No commentary.
+If no atoms are worth extracting, return "atoms": [].
+If no proposals are worth making, return "proposals": [].
 """
 
 USER_PROMPT_TEMPLATE = """\

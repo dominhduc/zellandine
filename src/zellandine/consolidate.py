@@ -20,6 +20,7 @@ ProposalAction = Literal["add", "replace", "remove", "patch", "create", "edit"]
 ProposalTarget = Literal["memory", "user", "skill"]
 ProposalRisk = Literal["low", "medium", "high"]
 ProposalPriority = Literal["low", "normal", "high"]
+AtomStatus = Literal["proposed", "pending_validation", "validated"]
 
 
 @dataclass(slots=True, eq=True)
@@ -72,11 +73,47 @@ class Proposal:
         return self.confidence >= 0.9 and self.risk == "low"
 
 
+@dataclass(slots=True, eq=True)
+class KnowledgeAtom:
+    """A factual unit extracted from sessions for the shared knowledge base."""
+
+    id: str  # e.g., "rag-grounding-2026-07-08"
+    content: str  # The factual statement
+    evidence: str  # What was observed (session refs + quotes)
+    pattern: str  # Why this atom exists (struggle? success? discovery?)
+    connections: list[str] = field(default_factory=list)
+    confidence: float = 0.7
+    observed_count: int = 1
+    source_sessions: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    status: AtomStatus = "proposed"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "content": self.content,
+            "evidence": self.evidence,
+            "pattern": self.pattern,
+            "connections": self.connections,
+            "confidence": self.confidence,
+            "observed_count": self.observed_count,
+            "source_sessions": self.source_sessions,
+            "tags": self.tags,
+            "status": self.status,
+        }
+
+    @property
+    def filename(self) -> str:
+        """Generate filename: {id}.md"""
+        return f"{self.id}.md"
+
+
 @dataclass
 class ConsolidationResult:
-    """Output of Stage 2 — proposals ready for review."""
+    """Output of Stage 2 — proposals ready for review, plus atoms for shared knowledge base."""
 
     proposals: list[Proposal] = field(default_factory=list)
+    atoms: list[KnowledgeAtom] = field(default_factory=list)
     consolidated_at: str = ""
     model_used: str = ""
     tokens_consumed: int = 0
@@ -109,8 +146,9 @@ def consolidate(
 ) -> ConsolidationResult:
     """Consolidate collected episodes into structured proposals (Stage 2).
 
-    Single provider pass: episodes + current state → JSON proposals, which are
-    parsed, validated, guard-railed, and clamped to max_proposals.
+    Single provider pass: episodes + current state → JSON object with
+    {"proposals": [...], "atoms": [...]}. Parsed, validated, guard-railed,
+    and clamped to max_proposals.
     """
     if provider is None:
         from .providers import OfflineMarkerProvider
@@ -130,32 +168,52 @@ def consolidate(
     try:
         raw = provider.consolidate(collected.to_prompt_block(), context)
     except Exception as exc:
-        # Unattended nightly job: a transient LLM/provider failure must not
-        # crash the whole cycle. Degrade to zero proposals, surface the error.
         logger.warning("consolidation provider failed: %s", exc)
         return ConsolidationResult(model_used=f"{provider_name} (error: {exc})")
-    parsed = _parse_json_array(raw)
+    parsed = _parse_json_object(raw)
+
+    # Parse proposals (backward compat: if LLM returns old array-only format,
+    # treat it as proposals-only with empty atoms)
+    proposals_raw = parsed
+    atoms_raw: list[dict[str, Any]] = []
+    if isinstance(parsed, dict) and "proposals" in parsed:
+        proposals_raw = parsed["proposals"]
+        atoms_raw = parsed.get("atoms", [])
+    elif isinstance(parsed, dict):
+        # Single proposal object
+        proposals_raw = [parsed]
+    # else: raw is already a list (backward compat from old prompt)
 
     existing_entries = existing_entries or []
     proposals: list[Proposal] = []
-    for i, item in enumerate(parsed, 1):
-        p = _to_proposal(item, fallback_id=f"dream-{i:03d}")
-        if p is None:
-            continue
-        if not _passes_guards(p, min_confidence, allow_soul_changes):
-            continue
-        # Drop add-proposals that merely restate something already remembered.
-        # (replace/remove/patch explicitly target existing entries, so skip them.)
-        if p.action == "add" and _is_duplicate(p.content, existing_entries):
-            continue
-        proposals.append(p)
+    if isinstance(proposals_raw, list):
+        for i, item in enumerate(proposals_raw, 1):
+            if isinstance(item, dict):
+                p = _to_proposal(item, fallback_id=f"dream-{i:03d}")
+                if p is None:
+                    continue
+                if not _passes_guards(p, min_confidence, allow_soul_changes):
+                    continue
+                if p.action == "add" and _is_duplicate(p.content, existing_entries):
+                    continue
+                proposals.append(p)
 
     # Highest-confidence first, then clamp.
     proposals.sort(key=lambda p: p.confidence, reverse=True)
     proposals = proposals[:max_proposals]
 
+    # Parse atoms
+    atoms: list[KnowledgeAtom] = []
+    if isinstance(atoms_raw, list):
+        for i, item in enumerate(atoms_raw, 1):
+            if isinstance(item, dict):
+                a = _to_atom(item, fallback_id=f"atom-{i:03d}")
+                if a is not None and a.confidence >= 0.5:
+                    atoms.append(a)
+
     return ConsolidationResult(
         proposals=proposals,
+        atoms=atoms,
         model_used=getattr(provider, "name", ""),
     )
 
@@ -212,6 +270,44 @@ def _passes_guards(p: Proposal, min_confidence: float, allow_soul_changes: bool)
     return True
 
 
+def _to_atom(item: dict[str, Any], *, fallback_id: str) -> KnowledgeAtom | None:
+    """Parse a single atom dict from LLM output into a KnowledgeAtom."""
+    if not isinstance(item, dict):
+        return None
+    atom_id = str(item.get("id") or fallback_id).strip()
+    content = str(item.get("content", "")).strip()
+    if not content:
+        return None
+    evidence = str(item.get("evidence", "")).strip()
+    pattern = str(item.get("pattern", "")).strip()
+    try:
+        confidence = max(0.0, min(1.0, float(item.get("confidence", 0.7))))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    try:
+        observed_count = max(1, int(item.get("observed_count", 1)))
+    except (TypeError, ValueError):
+        observed_count = 1
+    connections = [str(c) for c in item.get("connections", []) if c]
+    source_sessions = [str(s) for s in item.get("source_sessions", []) if s]
+    tags = [str(t) for t in item.get("tags", []) if t]
+    status = str(item.get("status", "proposed")).lower().strip()
+    if status not in ("proposed", "pending_validation", "validated"):
+        status = "proposed"
+    return KnowledgeAtom(
+        id=atom_id,
+        content=content,
+        evidence=evidence,
+        pattern=pattern,
+        connections=connections,
+        confidence=confidence,
+        observed_count=observed_count,
+        source_sessions=source_sessions,
+        tags=tags,
+        status=status,  # type: ignore[arg-type]
+    )
+
+
 def _to_proposal(item: dict[str, Any], *, fallback_id: str) -> Proposal | None:
     if not isinstance(item, dict):
         return None
@@ -255,6 +351,32 @@ def _to_proposal(item: dict[str, Any], *, fallback_id: str) -> Proposal | None:
         new_string=new_string,
         target_entry=target_entry,
     )
+
+
+def _parse_json_object(text: str) -> dict[str, Any] | list[dict[str, Any]]:
+    """Best-effort extraction of a JSON object or array from an LLM response.
+
+    New prompt expects {"proposals": [...], "atoms": [...]}.
+    Falls back to array-only (backward compat).
+    """
+    if not text:
+        return {}
+    text = text.strip()
+    # Strip markdown code fences if present.
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text).strip()
+    try:
+        data = json.loads(text)
+    except Exception:
+        match = re.search(r"[\[{].*[\]}]", text, re.DOTALL)
+        if not match:
+            return []
+        try:
+            data = json.loads(match.group(0))
+        except Exception:
+            return []
+    return data
 
 
 def _parse_json_array(text: str) -> list[dict[str, Any]]:

@@ -211,6 +211,7 @@ def _cmd_run(args) -> int:
     print(
         f"   sessions={summary['session_count']} episodes={summary['episode_count']} "
         f"proposals={summary['proposal_count']} insights={summary['insight_count']} "
+        f"atoms={summary['atoms_written']} candidates={summary['candidates_written']} "
         f"provider={summary['provider']}"
     )
     if summary["artifact_path"]:

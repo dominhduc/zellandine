@@ -123,6 +123,22 @@ def run_cycle(
     proposals = _filter_tombstoned_proposals(consolidation.proposals, idx)
     log("consolidate", proposals=len(proposals), provider=consolidation.model_used)
 
+    # Stage 2.5 — Write atoms to shared knowledge base (alfred-knowledge/)
+    atoms_written = 0
+    candidates_written = 0
+    if consolidation.atoms and not dry_run:
+        try:
+            from .alfred_knowledge import AlfredKnowledgeWriter
+            writer = AlfredKnowledgeWriter()
+            result = writer.write(consolidation.atoms)
+            atoms_written = len(result.get("atoms_written", []))
+            candidates_written = len(result.get("candidates_written", []))
+            log("alfred_knowledge", atoms=atoms_written, candidates=candidates_written)
+        except Exception as exc:
+            # Never let atom writing break the dream cycle
+            log("alfred_knowledge", error=str(exc))
+
+
     # Stage 3 — GC mark/sweep/compact; part of the "full" cycle only.
     gc_result = None
     if depth == "full":
@@ -172,10 +188,27 @@ def run_cycle(
             except Exception:
                 past_insights = ""
 
+            # Phase 2: feed validated atoms (from LERNIN) into synthesis so REM
+            # can distinguish confirmed knowledge from conjecture.
+            validated_atoms_context = ""
+            try:
+                from .alfred_knowledge import read_validated_atoms_context
+                validated_atoms_context = read_validated_atoms_context()
+            except Exception:
+                pass
+
             synthesis = synthesize(
-                collected, proposals, past_insights=past_insights, provider=provider
+                collected,
+                proposals,
+                past_insights=past_insights,
+                provider=provider,
+                validated_atoms_context=validated_atoms_context,
             )
-            log("synthesize", insights=len(synthesis.insights))
+            log(
+                "synthesize",
+                insights=len(synthesis.insights),
+                validated_atoms=len(validated_atoms_context.split("\n")) if validated_atoms_context else 0,
+            )
 
             # Record this cycle's insights for future cycles (not in dry-run —
             # the same gate as every other state write in this function).
@@ -252,6 +285,8 @@ def run_cycle(
         "insight_count": len(synthesis.insights) if synthesis else 0,
         "synthesis_skipped": synthesis_skipped,
         "provider": consolidation.model_used,
+        "atoms_written": atoms_written,
+        "candidates_written": candidates_written,
         "report": report,
         "digest": digest,
     }
